@@ -21710,6 +21710,36 @@
         "avatar_url": null,
         "github_username": null
     },
+    "yaojiale": {
+        "email": "3871668737@qq.com",
+        "contribution": [
+            {
+                "hash": "69b937a64a8f2f61febc9661fe2edc8fa471c7c5",
+                "path": "Y/yaojiale7067/55FD6119ECD491E5777E977D25814988_clean_compressed.jpg",
+                "time": "2026-10-27T00:40:29+08:00"
+            },
+            {
+                "path": "Y/yaojiale7067/7B6EC3CFE75C642A988D9E0D1FC68717.jpg",
+                "time": "2026-10-30T12:42:55+08:00",
+                "hash": "4c7f9cb5d32f9c008767ca6d5c6d45441fc637da"
+            },
+            {
+                "path": "Y/yaojiale7067/8D78BA8B12B7E447942846EED401CB96_clean.jpg",
+                "time": "2026-10-27T00:40:29+08:00",
+                "hash": "69b937a64a8f2f61febc9661fe2edc8fa471c7c5"
+            },
+            {
+                "path": "Y/yaojiale7067/B15A8199257F56D52CB45C1859718C48_clean.jpg",
+                "time": "2026-10-30T12:42:55+08:00",
+                "hash": "4c7f9cb5d32f9c008767ca6d5c6d45441fc637da"
+            }
+        ],
+        "readme": [
+            "Y/yaojiale7067/README.md"
+        ],
+        "avatar_url": "https://avatars.githubusercontent.com/u/21167327?v=4?size=500",
+        "github_username": "Yaojiale"
+    },
     "ycwei982": {
         "email": "ycwei982@gmail.com",
         "contribution": [
