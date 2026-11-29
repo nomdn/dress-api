@@ -118,6 +118,9 @@ async def build_index_by_author(repo:Repo):
     img_paths,readme_paths = get_all_file_path(working_path)
     for i in img_paths:
         author_lists = await _run_git_log_follow(repo,i)
+        if not author_lists:
+            logging.warning(f"无法获取文件提交历史，跳过: {i}")
+            continue
         first_author_info = author_lists[-1]
         first_author_commit_hash = first_author_info[0]
         first_author_name = first_author_info[1]
@@ -139,6 +142,9 @@ async def build_index_by_author(repo:Repo):
             index_author[first_author_name]["contribution"].append({"path":i,"time":first_upload_time,"hash":first_author_commit_hash})
     for i in readme_paths:
         author_lists = await _run_git_log_follow(repo, i)
+        if not author_lists:
+            logging.warning(f"无法获取 README 提交历史，跳过: {i}")
+            continue
         first_author_info=author_lists[-1]
         first_author_name=first_author_info[1]
         if first_author_name not in index_author.keys():
