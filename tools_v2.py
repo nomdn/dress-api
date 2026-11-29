@@ -116,8 +116,19 @@ async def build_index_by_author(repo:Repo):
     index_author = {}
     token = os.getenv("GITHUB_TOKEN")
     img_paths,readme_paths = get_all_file_path(working_path)
-    for i in img_paths:
-        author_lists = await _run_git_log_follow(repo,i)
+
+    # 并发获取 git log：避免逐个文件串行 await 导致总耗时过长（也是超时的根源）。
+    # 用 Semaphore 限制同时运行的 git 子进程数量，防止把 CI runner 压垮。
+    git_concurrency = int(os.getenv("GIT_LOG_CONCURRENCY", "16"))
+    semaphore = asyncio.Semaphore(git_concurrency)
+
+    async def run_git_log_limited(path: str):
+        async with semaphore:
+            return path, await _run_git_log_follow(repo, path)
+
+    logging.info(f"开始并发获取 {len(img_paths)} 张图片的提交历史（并发数={git_concurrency}）...")
+    img_results = await asyncio.gather(*(run_git_log_limited(i) for i in img_paths))
+    for i, author_lists in img_results:
         if not author_lists:
             logging.warning(f"无法获取文件提交历史，跳过: {i}")
             continue
@@ -140,8 +151,10 @@ async def build_index_by_author(repo:Repo):
             }
         else:
             index_author[first_author_name]["contribution"].append({"path":i,"time":first_upload_time,"hash":first_author_commit_hash})
-    for i in readme_paths:
-        author_lists = await _run_git_log_follow(repo, i)
+
+    logging.info(f"开始并发获取 {len(readme_paths)} 个 README 的提交历史（并发数={git_concurrency}）...")
+    readme_results = await asyncio.gather(*(run_git_log_limited(i) for i in readme_paths))
+    for i, author_lists in readme_results:
         if not author_lists:
             logging.warning(f"无法获取 README 提交历史，跳过: {i}")
             continue
