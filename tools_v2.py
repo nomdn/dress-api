@@ -111,28 +111,102 @@ async def _run_git_log_follow(repo: Repo, file_path: str) -> List[List[str]]:
     except Exception as e:
         logging.error(f"执行 git log --follow 出错 ({file_path}): {e}")
         return []
+async def _build_rename_aware_creation_map(repo: Repo) -> dict:
+    """
+    一次性正向扫描整个仓库历史，构建"当前路径 -> 首次提交信息"的映射。
+
+    等价于对每个文件分别执行 git log --follow -M100% 并取最早一条记录，
+    但只需要一次 git 子进程调用，彻底避免了对数千个文件分别起 git 进程
+    带来的 CPU/IO 争用（这正是并发加大后反而集体超时的根因）。
+
+    返回: {path: [commit_hash, author_name, author_email, committed_iso_time], ...}
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-c", "diff.renameLimit=999999", "log", "--reverse",
+            "-M100%", "-C100%", "--find-copies-harder", "--name-status",
+            "--format=COMMIT|%H|%an|%ae|%cI",
+            cwd=repo.working_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+        if proc.returncode != 0:
+            logging.error(f"全量 git log 历史扫描失败: {stderr.decode(errors='ignore')}")
+            return {}
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        logging.error("全量 git log 历史扫描超时")
+        return {}
+    except Exception as e:
+        logging.error(f"全量 git log 历史扫描出错: {e}")
+        return {}
+
+    creation_map: dict = {}
+    current_commit = None
+
+    for raw_line in stdout.decode('utf-8', errors='replace').split('\n'):
+        line = raw_line.rstrip('\r')
+        if not line:
+            continue
+        if line.startswith("COMMIT|"):
+            parts = line.split('|', 4)
+            if len(parts) == 5:
+                current_commit = parts[1:5]
+            continue
+        if current_commit is None:
+            continue
+
+        # --name-status 行格式: "A\tpath" / "M\tpath" / "D\tpath" / "R100\told\tnew" / "C100\told\tnew"
+        fields = line.split('\t')
+        if len(fields) < 2:
+            continue
+        status = fields[0]
+
+        if status.startswith('A'):
+            # 只记录某路径"第一次出现"时的提交；若之后被删除又重新创建，
+            # 仍以最早那次为准 —— 与 git log --follow 对同一路径的行为保持一致。
+            path = fields[1]
+            if path not in creation_map:
+                creation_map[path] = current_commit
+        elif status.startswith('R') or status.startswith('C'):
+            if len(fields) >= 3:
+                old_path, new_path = fields[1], fields[2]
+                if new_path not in creation_map:
+                    # 继承旧路径的创建记录（保留最早的那条），没有记录时退化为本次提交
+                    creation_map[new_path] = creation_map.get(old_path, current_commit)
+        # 'D'（删除）和 'M'（修改）都不改变已记录的创建信息
+
+    return creation_map
+
+
 async def build_index_by_author(repo:Repo):
     working_path = repo.working_dir
     index_author = {}
     token = os.getenv("GITHUB_TOKEN")
     img_paths,readme_paths = get_all_file_path(working_path)
 
-    # 并发获取 git log：避免逐个文件串行 await 导致总耗时过长（也是超时的根源）。
-    # 用 Semaphore 限制同时运行的 git 子进程数量，防止把 CI runner 压垮。
-    git_concurrency = int(os.getenv("GIT_LOG_CONCURRENCY", "16"))
-    semaphore = asyncio.Semaphore(git_concurrency)
+    logging.info("开始一次性扫描整个仓库历史，构建文件创建记录索引（替代逐文件 git log，大幅提速）...")
+    creation_map = await _build_rename_aware_creation_map(repo)
+    logging.info(f"历史扫描完成，索引到 {len(creation_map)} 条路径记录")
 
-    async def run_git_log_limited(path: str):
-        async with semaphore:
-            return path, await _run_git_log_follow(repo, path)
+    # 对历史索引里查不到的少数文件（例如只出现在 merge commit 里的情况），
+    # 回退到原来的单文件 git log --follow 查询作为兜底，保证正确性。
+    async def resolve_first_author(path: str):
+        info = creation_map.get(path)
+        if info:
+            return info
+        fallback = await _run_git_log_follow(repo, path)
+        if not fallback:
+            return None
+        return fallback[-1]
 
-    logging.info(f"开始并发获取 {len(img_paths)} 张图片的提交历史（并发数={git_concurrency}）...")
-    img_results = await asyncio.gather(*(run_git_log_limited(i) for i in img_paths))
-    for i, author_lists in img_results:
-        if not author_lists:
+    for i in img_paths:
+        first_author_info = await resolve_first_author(i)
+        if not first_author_info:
             logging.warning(f"无法获取文件提交历史，跳过: {i}")
             continue
-        first_author_info = author_lists[-1]
         first_author_commit_hash = first_author_info[0]
         first_author_name = first_author_info[1]
         first_author_email = first_author_info[2]
@@ -152,13 +226,11 @@ async def build_index_by_author(repo:Repo):
         else:
             index_author[first_author_name]["contribution"].append({"path":i,"time":first_upload_time,"hash":first_author_commit_hash})
 
-    logging.info(f"开始并发获取 {len(readme_paths)} 个 README 的提交历史（并发数={git_concurrency}）...")
-    readme_results = await asyncio.gather(*(run_git_log_limited(i) for i in readme_paths))
-    for i, author_lists in readme_results:
-        if not author_lists:
+    for i in readme_paths:
+        first_author_info = await resolve_first_author(i)
+        if not first_author_info:
             logging.warning(f"无法获取 README 提交历史，跳过: {i}")
             continue
-        first_author_info=author_lists[-1]
         first_author_name=first_author_info[1]
         if first_author_name not in index_author.keys():
             continue
