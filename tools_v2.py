@@ -121,9 +121,43 @@ async def _build_rename_aware_creation_map(repo: Repo) -> dict:
 
     返回: {path: [commit_hash, author_name, author_email, committed_iso_time], ...}
     """
+    def unquote_git_path(raw: str) -> str:
+        """
+        git 对包含非常规字符（引号、反斜杠、Tab 等）的路径会用双引号包裹并做
+        C 风格转义（如 \\t、\\"、\\NNN 八进制字节）。core.quotePath=false 只
+        避免了对非 ASCII 字节的转义，这里再兜底解一次，确保路径字符串与
+        get_all_file_path() 返回的真实路径完全一致，否则字典查找会失配。
+        """
+        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+            inner = raw[1:-1]
+            raw_bytes = bytearray()
+            i = 0
+            while i < len(inner):
+                ch = inner[i]
+                if ch == '\\' and i + 1 < len(inner):
+                    nxt = inner[i + 1]
+                    if nxt in '01234567':
+                        octal = inner[i + 1:i + 4]
+                        raw_bytes.append(int(octal, 8) & 0xFF)
+                        i += 4
+                        continue
+                    escape_map = {'t': 9, 'n': 10, 'r': 13, '"': 34, '\\': 92}
+                    if nxt in escape_map:
+                        raw_bytes.append(escape_map[nxt])
+                        i += 2
+                        continue
+                raw_bytes.append(ord(ch) if ord(ch) < 256 else -1)
+                if raw_bytes[-1] == -1:
+                    raw_bytes.pop()
+                    raw_bytes.extend(ch.encode('utf-8'))
+                i += 1
+            return bytes(raw_bytes).decode('utf-8', errors='replace')
+        return raw
+
     try:
         proc = await asyncio.create_subprocess_exec(
-            "git", "-c", "diff.renameLimit=999999", "log", "--reverse",
+            "git", "-c", "diff.renameLimit=999999", "-c", "core.quotePath=false",
+            "log", "--reverse",
             "-M100%", "-C100%", "--find-copies-harder", "--name-status",
             "--format=COMMIT|%H|%an|%ae|%cI",
             cwd=repo.working_dir,
@@ -163,6 +197,7 @@ async def _build_rename_aware_creation_map(repo: Repo) -> dict:
         if len(fields) < 2:
             continue
         status = fields[0]
+        fields = [fields[0]] + [unquote_git_path(f) for f in fields[1:]]
 
         if status.startswith('A'):
             # 只记录某路径"第一次出现"时的提交；若之后被删除又重新创建，
